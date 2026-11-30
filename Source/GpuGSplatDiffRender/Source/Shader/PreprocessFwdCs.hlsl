@@ -6,6 +6,8 @@
 
 static const uint32_t BlockDim = 256;
 
+#include "SumBlock.hlslh"
+
 cbuffer param_cb
 {
     uint32_t num_gaussians;
@@ -24,21 +26,21 @@ cbuffer param_cb
     float3 eye_pos_os;
 };
 
-Buffer<float3> pos_buff;
-Buffer<float3> scale_buff;
-Buffer<float4> rotation_buff;
-Buffer<float3> sh_buff;
-Buffer<float> opacity_buff;
+StructuredBuffer<float3> pos_buff;
+StructuredBuffer<float3> scale_buff;
+StructuredBuffer<float4> rotation_buff;
+StructuredBuffer<float3> sh_buff;
+StructuredBuffer<float> opacity_buff;
 
-RWBuffer<float> color_buff;
-RWBuffer<float4> conic_opacity_buff;
-RWBuffer<float4> screen_pos_extents_buff;
-RWBuffer<uint32_t> num_visible_gaussians_buff;
-RWBuffer<uint32_t> visible_key_buff;
-RWBuffer<uint32_t> visible_id_buff;
+RWStructuredBuffer<float3> color_buff;
+RWStructuredBuffer<float4> conic_opacity_buff;
+RWStructuredBuffer<float4> screen_pos_extents_buff;
+RWStructuredBuffer<uint32_t> num_visible_gaussians_buff;
+RWStructuredBuffer<uint32_t> visible_key_buff;
+RWStructuredBuffer<uint32_t> visible_id_buff;
 #if ENABLE_BACKWARD
-RWBuffer<float> cov_3d_buff;
-RWBuffer<uint32_t> clamped_buff;
+RWStructuredBuffer<float> cov_3d_buff;
+RWStructuredBuffer<uint32_t> clamped_buff;
 #endif
 
 float2 Ndc2Screen(float4 ndc, uint32_t2 size)
@@ -121,7 +123,7 @@ void ComputeCov3D(float3 scale, float4 rot, out float cov_3d[6])
     cov_3d[5] = sigma[2].z;
 }
 
-float3 ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, uint32_t num_coeffs, float3 pos_os, float3 eye_pos_os, Buffer<float3> sh_buff, out bool3 clamped)
+float3 ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, uint32_t num_coeffs, float3 pos_os, float3 eye_pos_os, StructuredBuffer<float3> sh_buff, out bool3 clamped)
 {
     const float3 dir = normalize(pos_os - eye_pos_os);
 
@@ -142,33 +144,6 @@ float3 ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, uint32_t num_coef
 #endif
 
     return max(rgb, 0);
-}
-
-static const uint32_t MinWaveSize = 16;
-groupshared uint32_t group_sum[BlockDim / MinWaveSize];
-
-uint32_t SumBlock(uint32_t group_index, uint32_t value)
-{
-    const uint32_t lane_index = WaveGetLaneIndex();
-    const uint32_t wave_size = WaveGetLaneCount();
-    const uint32_t wave_index = group_index / wave_size;
-    const uint32_t num_waves = BlockDim / wave_size;
-
-    const uint32_t sum = WaveActiveSum(value);
-    if (lane_index == 0)
-    {
-        group_sum[wave_index] = sum;
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    if (group_index < num_waves)
-    {
-        const uint32_t wave_sum = group_sum[group_index];
-        group_sum[0] = WaveActiveSum(wave_sum);
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    return group_sum[0];
 }
 
 [numthreads(BlockDim, 1, 1)]
@@ -267,14 +242,10 @@ void main(uint32_t3 dtid : SV_DispatchThreadID, uint32_t group_index : SV_GroupI
         screen_pos_extents_buff[index] = screen_pos_extents;
         conic_opacity_buff[index] = conic_opacity;
 
-        color_buff[index * 3 + 0] = color.x;
-        color_buff[index * 3 + 1] = color.y;
-        color_buff[index * 3 + 2] = color.z;
+        color_buff[index] = color;
 
 #if ENABLE_BACKWARD
-        clamped_buff[index * 3 + 0] = clamped.x;
-        clamped_buff[index * 3 + 1] = clamped.y;
-        clamped_buff[index * 3 + 2] = clamped.z;
+        clamped_buff[index] = (clamped.x << 0) | (clamped.y << 1) | (clamped.z << 2);
 #endif
     }
 }

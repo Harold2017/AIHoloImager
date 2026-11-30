@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Minmin Gong
 //
 
-#include "GSplatUtils.hlslh"
 #include "Sh.hlslh"
 
 static const uint32_t BlockDim = 256;
@@ -22,24 +21,23 @@ cbuffer param_cb
     float3 eye_pos_os;
 };
 
-Buffer<float3> pos_buff;
-Buffer<float3> scale_buff;
-Buffer<float4> rotation_buff;
-Buffer<float3> sh_buff;
-Buffer<float4> screen_pos_extents_buff;
-Buffer<float> cov_3d_buff;
-Buffer<uint32_t3> clamped_buff;
-Buffer<float4> conic_opacity_buff;
-Buffer<float3> grad_screen_pos_buff;
-Buffer<float> grad_cov_3d_buff;
-Buffer<float3> grad_color_buff;
-Buffer<float4> grad_conics_buff;
+StructuredBuffer<float3> pos_buff;
+StructuredBuffer<float3> scale_buff;
+StructuredBuffer<float4> rotation_buff;
+StructuredBuffer<float3> sh_buff;
+StructuredBuffer<float4> screen_pos_extents_buff;
+StructuredBuffer<float> cov_3d_buff;
+StructuredBuffer<uint32_t> clamped_buff;
+StructuredBuffer<float4> conic_opacity_buff;
+StructuredBuffer<float2> grad_screen_pos_buff;
+StructuredBuffer<float3> grad_color_buff;
+StructuredBuffer<float3> grad_conic_2d_buff;
 
-RWBuffer<float> grad_positions_buff;
-RWBuffer<float> grad_scales_buff;
-RWBuffer<float4> grad_rotations_buff;
-RWBuffer<float> grad_shs_buff;
-RWBuffer<float> grad_opacities_buff;
+RWStructuredBuffer<float3> grad_positions_buff;
+RWStructuredBuffer<float3> grad_scales_buff;
+RWStructuredBuffer<float4> grad_rotations_buff;
+RWStructuredBuffer<float3> grad_shs_buff;
+RWStructuredBuffer<float> grad_opacities_buff;
 
 float3 DNormVDV(float3 v, float3 dv)
 {
@@ -171,7 +169,7 @@ void ComputeCov2D(float3 pos_os, float2 focal, float2 tan_fov, float kernel_size
     grad_position = mul(float3(dl_dtx, dl_dty, dl_dtz), w_mtx);
 }
 
-void ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, float3 pos_os, float3 eye_pos_os, uint32_t3 clamped, inout float3 grad_position, RWBuffer<float> grad_shs_buff)
+void ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, float3 pos_os, float3 eye_pos_os, uint32_t3 clamped, inout float3 grad_position, RWStructuredBuffer<float3> grad_shs_buff)
 {
     const float3 dir_orig = pos_os - eye_pos_os;
     const float3 dir = normalize(dir_orig);
@@ -186,7 +184,7 @@ void ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, float3 pos_os, floa
 
     for (uint32_t c = 0; c < num_coeffs; ++c)
     {
-        WriteFloat3(grad_shs_buff, sh_offset + c, basis[c] * dl_drgb);
+        grad_shs_buff[sh_offset + c] = basis[c] * dl_drgb;
     }
 
     float3 drgb_dx = 0;
@@ -241,7 +239,7 @@ void ComputeColorFromSh(uint32_t index, uint32_t sh_degrees, float3 pos_os, floa
     grad_position += DNormVDV(dir_orig, dl_ddir);
 }
 
-void ComputeCov3D(int index, float3 scale, float4 rot, float dl_dcov_3d[6], out float3 grad_scale, out float4 grad_rotation)
+void ComputeCov3D(float3 scale, float4 rot, float dl_dcov_3d[6], out float3 grad_scale, out float4 grad_rotation)
 {
     const float3x3 scaling_mtx = {
         scale.x, 0, 0,
@@ -302,7 +300,7 @@ void main(uint32_t3 dtid : SV_DispatchThreadID)
     float grad_opacity = grad_opacities_buff[index];
     float grad_cov_3d[6];
     float3 grad_position;
-    ComputeCov2D(pos_os, focal, tan_fov, kernel_size, cov_3d, mv_mtx, grad_conics_buff[index].xyw, conic_opacity_buff[index].w, grad_opacity, grad_cov_3d, grad_position);
+    ComputeCov2D(pos_os, focal, tan_fov, kernel_size, cov_3d, mv_mtx, grad_conic_2d_buff[index], conic_opacity_buff[index].w, grad_opacity, grad_cov_3d, grad_position);
 
     grad_opacities_buff[index] = grad_opacity;
 
@@ -311,7 +309,7 @@ void main(uint32_t3 dtid : SV_DispatchThreadID)
 
     const float mul1 = (dot(pos_os, float3(mvp_mtx[0].x, mvp_mtx[1].x, mvp_mtx[2].x)) + mvp_mtx[3].x) * inv_w * inv_w;
     const float mul2 = (dot(pos_os, float3(mvp_mtx[0].y, mvp_mtx[1].y, mvp_mtx[2].y)) + mvp_mtx[3].y) * inv_w * inv_w;
-    const float2 grad_screen_pos = grad_screen_pos_buff[index].xy;
+    const float2 grad_screen_pos = grad_screen_pos_buff[index];
     const float3 dl_dpos = {
         grad_screen_pos.x * (mvp_mtx[0].x * inv_w - mvp_mtx[0].w * mul1) + grad_screen_pos.y * (mvp_mtx[0].y * inv_w - mvp_mtx[0].w * mul2),
         grad_screen_pos.x * (mvp_mtx[1].x * inv_w - mvp_mtx[1].w * mul1) + grad_screen_pos.y * (mvp_mtx[1].y * inv_w - mvp_mtx[1].w * mul2),
@@ -319,12 +317,13 @@ void main(uint32_t3 dtid : SV_DispatchThreadID)
     };
     grad_position += dl_dpos;
 
-    ComputeColorFromSh(index, sh_degrees, pos_os, eye_pos_os, clamped_buff[index], grad_position, grad_shs_buff);
-    WriteFloat3(grad_positions_buff, index, grad_position);
+    const uint32_t3 clamped = (clamped_buff[index] >> uint32_t3(0, 1, 2)) & 1U;
+    ComputeColorFromSh(index, sh_degrees, pos_os, eye_pos_os, clamped, grad_position, grad_shs_buff);
+    grad_positions_buff[index] = grad_position;
 
     float3 grad_scale;
     float4 grad_rotation;
-    ComputeCov3D(index, scale_buff[index], rotation_buff[index], grad_cov_3d, grad_scale, grad_rotation);
-    WriteFloat3(grad_scales_buff, index, grad_scale);
+    ComputeCov3D(scale_buff[index], rotation_buff[index], grad_cov_3d, grad_scale, grad_rotation);
+    grad_scales_buff[index] = grad_scale;
     grad_rotations_buff[index] = grad_rotation;
 }

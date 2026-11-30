@@ -9,13 +9,14 @@
 
 #include "CompiledShader/BlendFloat3Cs.h"
 #include "CompiledShader/BlendUnorm4Cs.h"
-#include "CompiledShader/CopyFinalAlphaCs.h"
+#include "CompiledShader/CalcPixelsCs.h"
+#include "CompiledShader/PpllGs.h"
+#include "CompiledShader/PpllPs.h"
+#include "CompiledShader/PpllVs.h"
 #include "CompiledShader/PreprocessBwdCs.h"
 #include "CompiledShader/PreprocessFwdCs.h"
 #include "CompiledShader/PreprocessFwdCs_ForBwd.h"
-#include "CompiledShader/RenderBwdGs.h"
-#include "CompiledShader/RenderBwdPs.h"
-#include "CompiledShader/RenderBwdVs.h"
+#include "CompiledShader/RenderBwdCs.h"
 #include "CompiledShader/RenderFwdGs.h"
 #include "CompiledShader/RenderFwdPs.h"
 #include "CompiledShader/RenderFwdVs.h"
@@ -73,20 +74,6 @@ namespace AIHoloImager
                     GpuRenderPipeline(gpu_system_, GpuRenderPipeline::PrimitiveTopology::PointList, shaders, vertex_layout, {}, states);
             }
             {
-                const ShaderInfo shaders[] = {
-                    {DEFINE_SHADER(RenderBwdVs)},
-                    {DEFINE_SHADER(RenderBwdPs)},
-                    {DEFINE_SHADER(RenderBwdGs)},
-                };
-
-                const GpuRenderPipeline::States states{
-                    .cull_mode = GpuRenderPipeline::CullMode::CounterClockWise,
-                };
-
-                render_bwd_pipeline_ = GpuRenderPipeline(
-                    gpu_system_, GpuRenderPipeline::PrimitiveTopology::PointList, shaders, GpuVertexLayout(gpu_system, {}), {}, states);
-            }
-            {
                 const ShaderInfo shader = {DEFINE_SHADER(BlendUnorm4Cs)};
                 blend_pipelines_[0] = GpuComputePipeline(gpu_system_, shader, {});
             }
@@ -95,8 +82,30 @@ namespace AIHoloImager
                 blend_pipelines_[1] = GpuComputePipeline(gpu_system_, shader, {});
             }
             {
-                const ShaderInfo shader = {DEFINE_SHADER(CopyFinalAlphaCs)};
-                copy_final_alpha_pipeline_ = GpuComputePipeline(gpu_system_, shader, {});
+                const ShaderInfo shaders[] = {
+                    {DEFINE_SHADER(PpllVs)},
+                    {DEFINE_SHADER(PpllPs)},
+                    {DEFINE_SHADER(PpllGs)},
+                };
+
+                const GpuRenderPipeline::States states{
+                    .cull_mode = GpuRenderPipeline::CullMode::CounterClockWise,
+                };
+
+                const GpuVertexLayout vertex_layout(gpu_system, std::span<const GpuVertexAttrib>({
+                                                                    {"TEXCOORD", 0, GpuFormat::RGBA32_Float, 0},
+                                                                }));
+
+                ppll_pipeline_ =
+                    GpuRenderPipeline(gpu_system_, GpuRenderPipeline::PrimitiveTopology::PointList, shaders, vertex_layout, {}, states);
+            }
+            {
+                const ShaderInfo shader = {DEFINE_SHADER(CalcPixelsCs)};
+                calc_pixels_pipeline_ = GpuComputePipeline(gpu_system_, shader, {});
+            }
+            {
+                const ShaderInfo shader = {DEFINE_SHADER(RenderBwdCs)};
+                render_bwd_cs_pipeline_ = GpuComputePipeline(gpu_system_, shader, {});
             }
         }
 
@@ -131,21 +140,26 @@ namespace AIHoloImager
             {
                 const GpuResourceFlag extra_flags = need_backward ? GpuResourceFlag::ShaderResource : GpuResourceFlag::None;
 
-                intermediate_cache_.screen_pos_extents = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec4),
-                    GpuHeap::Default, GpuResourceFlag::VertexBuffer | GpuResourceFlag::UnorderedAccess | extra_flags,
-                    "gsplat.intermediate_cache_.screen_pos");
+                intermediate_cache_.screen_pos_extents =
+                    GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec4), GpuHeap::Default,
+                        GpuResourceFlag::VertexBuffer | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured | extra_flags,
+                        "gsplat.intermediate_cache_.screen_pos");
                 intermediate_cache_.conic_opacity = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec4), GpuHeap::Default,
-                    GpuResourceFlag::VertexBuffer | GpuResourceFlag::UnorderedAccess | extra_flags,
+                    GpuResourceFlag::VertexBuffer | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured | extra_flags,
                     "gsplat.intermediate_cache_.conic_opacity");
                 intermediate_cache_.color = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec3), GpuHeap::Default,
-                    GpuResourceFlag::VertexBuffer | GpuResourceFlag::UnorderedAccess | extra_flags, "gsplat.intermediate_cache_.color");
-                intermediate_cache_.num_visible_gaussians_indirect_args = GpuBuffer(gpu_system_, sizeof(GpuRenderIndexedArguments),
-                    GpuHeap::Default, GpuResourceFlag::UnorderedAccess | GpuResourceFlag::IndirectArgs | extra_flags,
-                    "gsplat.intermediate_cache_.num_visible_gaussians_indirect_args");
+                    GpuResourceFlag::VertexBuffer | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured | extra_flags,
+                    "gsplat.intermediate_cache_.color");
+                intermediate_cache_.num_visible_gaussians_indirect_args =
+                    GpuBuffer(gpu_system_, sizeof(GpuRenderIndexedArguments), GpuHeap::Default,
+                        GpuResourceFlag::UnorderedAccess | GpuResourceFlag::IndirectArgs | GpuResourceFlag::Structured | extra_flags,
+                        "gsplat.intermediate_cache_.num_visible_gaussians_indirect_args");
                 intermediate_cache_.visible_key = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(uint32_t), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.visible_key");
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.visible_key");
                 intermediate_cache_.visible_id = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(uint32_t), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::IndexBuffer | GpuResourceFlag::UnorderedAccess,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::IndexBuffer | GpuResourceFlag::UnorderedAccess |
+                        GpuResourceFlag::Structured,
                     "gsplat.intermediate_cache_.visible_id");
 
                 intermediate_cache_.num_gaussians_allocated = gaussians.num_gaussians;
@@ -160,9 +174,11 @@ namespace AIHoloImager
             if (need_backward)
             {
                 intermediate_cache_.cov_3d = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(float) * 6, GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.cov_3d");
-                intermediate_cache_.clamped = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::uvec3), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.clamped");
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.cov_3d");
+                intermediate_cache_.clamped = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(uint32_t), GpuHeap::Default,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.clamped");
             }
             else
             {
@@ -190,19 +206,19 @@ namespace AIHoloImager
                 preprocess_cb.UploadStaging();
                 const GpuConstantBufferView preprocess_cbv(gpu_system_, preprocess_cb);
 
-                const GpuShaderResourceView pos_srv(gpu_system_, gaussians.positions, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView scale_srv(gpu_system_, gaussians.scales, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView rotation_srv(gpu_system_, gaussians.rotations, GpuFormat::RGBA32_Float);
-                const GpuShaderResourceView sh_srv(gpu_system_, gaussians.shs, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView opacity_srv(gpu_system_, gaussians.opacities, GpuFormat::R32_Float);
+                const GpuShaderResourceView pos_srv(gpu_system_, gaussians.positions, sizeof(glm::vec3));
+                const GpuShaderResourceView scale_srv(gpu_system_, gaussians.scales, sizeof(glm::vec3));
+                const GpuShaderResourceView rotation_srv(gpu_system_, gaussians.rotations, sizeof(glm::vec4));
+                const GpuShaderResourceView sh_srv(gpu_system_, gaussians.shs, sizeof(glm::vec3));
+                const GpuShaderResourceView opacity_srv(gpu_system_, gaussians.opacities, sizeof(float));
 
-                GpuUnorderedAccessView screen_pos_extents_uav(gpu_system_, intermediate_cache_.screen_pos_extents, GpuFormat::RGBA32_Float);
-                GpuUnorderedAccessView color_uav(gpu_system_, intermediate_cache_.color, GpuFormat::R32_Float);
-                GpuUnorderedAccessView conic_opacity_uav(gpu_system_, intermediate_cache_.conic_opacity, GpuFormat::RGBA32_Float);
+                GpuUnorderedAccessView screen_pos_extents_uav(gpu_system_, intermediate_cache_.screen_pos_extents, sizeof(glm::vec4));
+                GpuUnorderedAccessView color_uav(gpu_system_, intermediate_cache_.color, sizeof(glm::vec3));
+                GpuUnorderedAccessView conic_opacity_uav(gpu_system_, intermediate_cache_.conic_opacity, sizeof(glm::vec4));
                 GpuUnorderedAccessView num_visible_gaussians_uav(
-                    gpu_system_, intermediate_cache_.num_visible_gaussians_indirect_args, GpuFormat::R32_Uint);
-                GpuUnorderedAccessView visible_key_uav(gpu_system_, intermediate_cache_.visible_key, GpuFormat::R32_Uint);
-                GpuUnorderedAccessView visible_id_uav(gpu_system_, intermediate_cache_.visible_id, GpuFormat::R32_Uint);
+                    gpu_system_, intermediate_cache_.num_visible_gaussians_indirect_args, sizeof(uint32_t));
+                GpuUnorderedAccessView visible_key_uav(gpu_system_, intermediate_cache_.visible_key, sizeof(uint32_t));
+                GpuUnorderedAccessView visible_id_uav(gpu_system_, intermediate_cache_.visible_id, sizeof(uint32_t));
 
                 {
                     const uint32_t clear_value[] = {0, 0, 0, 0};
@@ -231,8 +247,8 @@ namespace AIHoloImager
                 GpuUnorderedAccessView clamped_uav;
                 if (need_backward)
                 {
-                    cov_3d_uav = GpuUnorderedAccessView(gpu_system_, intermediate_cache_.cov_3d, GpuFormat::R32_Float);
-                    clamped_uav = GpuUnorderedAccessView(gpu_system_, intermediate_cache_.clamped, GpuFormat::R32_Uint);
+                    cov_3d_uav = GpuUnorderedAccessView(gpu_system_, intermediate_cache_.cov_3d, sizeof(float));
+                    clamped_uav = GpuUnorderedAccessView(gpu_system_, intermediate_cache_.clamped, sizeof(uint32_t));
 
                     {
                         const float clear_value[] = {0, 0, 0, 0};
@@ -315,7 +331,7 @@ namespace AIHoloImager
                 else
                 {
                     assert(rendered_buff != nullptr);
-                    rendered_image_uav = GpuUnorderedAccessView(gpu_system_, *rendered_buff, GpuFormat::R32_Float);
+                    rendered_image_uav = GpuUnorderedAccessView(gpu_system_, *rendered_buff, sizeof(glm::vec3));
                 }
 
                 std::tuple<std::string_view, const GpuConstantBufferView*> cbvs[] = {
@@ -344,96 +360,159 @@ namespace AIHoloImager
             if (grad_positions.Size() < gaussians.num_gaussians * sizeof(glm::vec3))
             {
                 grad_positions = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec3), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable |
+                        GpuResourceFlag::Structured,
                     "gsplat.grad_positions");
                 grad_scales = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec3), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable, "gsplat.grad_scales");
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable |
+                        GpuResourceFlag::Structured,
+                    "gsplat.grad_scales");
                 grad_rotations = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec4), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable |
+                        GpuResourceFlag::Structured,
                     "gsplat.grad_rotations");
                 grad_shs = GpuBuffer(gpu_system_,
                     gaussians.num_gaussians * NumCoefficientsFromShDegrees(gaussians.sh_degrees) * sizeof(glm::vec3), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable, "gsplat.grad_shs");
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable |
+                        GpuResourceFlag::Structured,
+                    "gsplat.grad_shs");
                 grad_opacities = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(float), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Shareable |
+                        GpuResourceFlag::Structured,
                     "gsplat.grad_opacities");
 
                 intermediate_cache_.grad_color = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec3), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.grad_color");
-                intermediate_cache_.grad_screen_pos = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec3), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.grad_screen_pos");
-                intermediate_cache_.grad_conic_2d = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec4), GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.grad_conic_2d");
-
-                intermediate_cache_.grad_cov_3d = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(float) * 6, GpuHeap::Default,
-                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.grad_cov_3d");
-            }
-            if ((intermediate_cache_.accum_color_alpha_tex.Width(0) != width) ||
-                (intermediate_cache_.accum_color_alpha_tex.Height(0) != height))
-            {
-                intermediate_cache_.accum_color_alpha_tex = GpuTexture2D(gpu_system_, width, height, 1, GpuFormat::RGBA32_Float,
-                    GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.accum_color_alpha_tex");
-                intermediate_cache_.last_rgba_tex = GpuTexture2D(gpu_system_, width, height, 1, GpuFormat::RGBA32_Float,
-                    GpuResourceFlag::UnorderedAccess, "gsplat.intermediate_cache_.last_rgba_tex");
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.grad_color");
+                intermediate_cache_.grad_screen_pos = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec2), GpuHeap::Default,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.grad_screen_pos");
+                intermediate_cache_.grad_conic_2d = GpuBuffer(gpu_system_, gaussians.num_gaussians * sizeof(glm::vec3), GpuHeap::Default,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.grad_conic_2d");
             }
 
+            if (intermediate_cache_.pixels_counter.Size() < sizeof(uint32_t))
             {
-                constexpr uint32_t BlockDim = 16;
+                intermediate_cache_.pixels_counter = GpuBuffer(gpu_system_, sizeof(uint32_t), GpuHeap::Default,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured,
+                    "gsplat.intermediate_cache_.pixels_counter");
+            }
+            {
+                constexpr uint32_t BlockDim = 256;
 
-                GpuConstantBufferOfType<CopyFinalAlphaConstantBuffer> copy_final_alpha_cb(gpu_system_, "copy_final_alpha_cb");
-                copy_final_alpha_cb->width_height = {width, height};
-                copy_final_alpha_cb.UploadStaging();
-                const GpuConstantBufferView copy_final_alpha_cbv(gpu_system_, copy_final_alpha_cb);
+                GpuConstantBufferOfType<CalcPixelConstantBuffer> calc_pixel_cb(gpu_system_, "calc_pixel_cb");
+                calc_pixel_cb->viewport = {viewport.left, viewport.top, viewport.width, viewport.height};
+                calc_pixel_cb->num_gaussians = gaussians.num_gaussians;
+                calc_pixel_cb.UploadStaging();
+                const GpuConstantBufferView calc_pixel_cbv(gpu_system_, calc_pixel_cb);
 
-                const GpuShaderResourceView gsplat_srv(
-                    gpu_system_, intermediate_cache_.gsplat_image, 0, ToSRGBFormat(intermediate_cache_.gsplat_image.Format()));
+                const GpuShaderResourceView screen_pos_extents_srv(gpu_system_, intermediate_cache_.screen_pos_extents, sizeof(glm::vec4));
 
-                GpuUnorderedAccessView accum_color_alpha_uav(gpu_system_, intermediate_cache_.accum_color_alpha_tex);
+                GpuUnorderedAccessView pixels_counter_uav(gpu_system_, intermediate_cache_.pixels_counter, sizeof(uint32_t));
+
+                {
+                    const uint32_t init_value[] = {0, 0, 0, 0};
+                    cmd_list.Clear(pixels_counter_uav, init_value);
+                }
 
                 std::tuple<std::string_view, const GpuConstantBufferView*> cbvs[] = {
-                    {"param_cb", &copy_final_alpha_cbv},
+                    {"param_cb", &calc_pixel_cbv},
                 };
                 std::tuple<std::string_view, const GpuShaderResourceView*> srvs[] = {
-                    {"gsplat_image", &gsplat_srv},
+                    {"screen_pos_extents_buff", &screen_pos_extents_srv},
                 };
                 std::tuple<std::string_view, GpuUnorderedAccessView*> uavs[] = {
-                    {"accum_color_alpha_tex", &accum_color_alpha_uav},
+                    {"pixels_counter_buff", &pixels_counter_uav},
                 };
 
                 const GpuCommandList::ShaderBinding shader_binding = {cbvs, srvs, uavs};
-                cmd_list.Compute(copy_final_alpha_pipeline_, {DivUp(width, BlockDim), DivUp(height, BlockDim), 1}, shader_binding);
+                cmd_list.Compute(calc_pixels_pipeline_, {DivUp(gaussians.num_gaussians, BlockDim), 1, 1}, shader_binding);
+            }
+
+            uint32_t num_pixels;
+            {
+                auto rb_future = cmd_list.ReadBackAsync(intermediate_cache_.pixels_counter, &num_pixels, sizeof(num_pixels));
+                gpu_system_.ExecuteAndReset(cmd_list);
+                rb_future.wait();
+            }
+
+            if ((intermediate_cache_.ppll_head.Width(0) != width) || (intermediate_cache_.ppll_head.Height(0) != height))
+            {
+                intermediate_cache_.ppll_head = GpuTexture2D(gpu_system_, width, height, 1, GpuFormat::R32_Uint,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess, "gsplat.ppll_head");
+            }
+            if (intermediate_cache_.ppll.Size() < num_pixels * sizeof(glm::uvec2))
+            {
+                intermediate_cache_.ppll = GpuBuffer(gpu_system_, num_pixels * sizeof(glm::uvec2), GpuHeap::Default,
+                    GpuResourceFlag::ShaderResource | GpuResourceFlag::UnorderedAccess | GpuResourceFlag::Structured, "gsplat.ppll");
             }
             {
-                GpuConstantBufferOfType<RenderBwdVsConstantBuffer> render_vs_cb(gpu_system_, "render_vs_cb");
-                render_vs_cb->viewport = {viewport.left, viewport.top, viewport.width, viewport.height};
-                render_vs_cb.UploadStaging();
-                const GpuConstantBufferView render_vs_cbv(gpu_system_, render_vs_cb);
+                GpuConstantBufferOfType<PpllVsConstantBuffer> ppll_vs_cb(gpu_system_, "ppll_vs_cb");
+                ppll_vs_cb->viewport = {viewport.left, viewport.top, viewport.width, viewport.height};
+                ppll_vs_cb.UploadStaging();
+                const GpuConstantBufferView ppll_vs_cbv(gpu_system_, ppll_vs_cb);
 
-                GpuConstantBufferOfType<RenderBwdPsConstantBuffer> render_ps_cb(gpu_system_, "render_ps_cb");
-                render_ps_cb->viewport = render_vs_cb->viewport;
-                render_ps_cb->bg_color = {0, 0, 0};
-                render_ps_cb->rt_width_height = {width, height};
-                render_ps_cb.UploadStaging();
-                const GpuConstantBufferView render_ps_cbv(gpu_system_, render_ps_cb);
+                GpuUnorderedAccessView ppll_head_uav(gpu_system_, intermediate_cache_.ppll_head);
+                GpuUnorderedAccessView ppll_uav(gpu_system_, intermediate_cache_.ppll, sizeof(glm::uvec2));
+                GpuUnorderedAccessView ppll_counter_uav(gpu_system_, intermediate_cache_.pixels_counter, sizeof(uint32_t));
 
-                const GpuShaderResourceView screen_pos_extents_srv(
-                    gpu_system_, intermediate_cache_.screen_pos_extents, GpuFormat::RGBA32_Float);
-                const GpuShaderResourceView color_srv(gpu_system_, intermediate_cache_.color, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView conic_opacity_srv(gpu_system_, intermediate_cache_.conic_opacity, GpuFormat::RGBA32_Float);
-                const GpuShaderResourceView index_srv(gpu_system_, intermediate_cache_.visible_id, GpuFormat::R32_Uint);
-                const GpuShaderResourceView num_visible_srv(
-                    gpu_system_, intermediate_cache_.num_visible_gaussians_indirect_args, GpuFormat::R32_Uint);
+                {
+                    const uint32_t init_value[] = {0, 0, 0, 0};
+                    cmd_list.Clear(ppll_counter_uav, init_value);
+                }
+                {
+                    const uint32_t init_value[] = {0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU};
+                    cmd_list.Clear(ppll_head_uav, init_value);
+                    cmd_list.Clear(ppll_uav, init_value);
+                }
 
-                const GpuShaderResourceView grad_image_srv(gpu_system_, grad_image, GpuFormat::RGB32_Float);
+                const GpuCommandList::VertexBufferBinding vb_bindings[] = {
+                    {&intermediate_cache_.screen_pos_extents, 0},
+                };
+                const GpuCommandList::IndexBufferBinding ib_binding = {&intermediate_cache_.visible_id, 0, GpuFormat::R32_Uint};
+
+                std::tuple<std::string_view, const GpuConstantBufferView*> vs_cbvs[] = {
+                    {"param_cb", &ppll_vs_cbv},
+                };
+                std::tuple<std::string_view, GpuUnorderedAccessView*> ps_uavs[] = {
+                    {"ppll_head", &ppll_head_uav},
+                    {"ppll", &ppll_uav},
+                    {"ppll_counter", &ppll_counter_uav},
+                };
+                const GpuCommandList::ShaderBinding shader_bindings[] = {
+                    {vs_cbvs, {}, {}},
+                    {{}, {}, ps_uavs},
+                    {{}, {}, {}},
+                };
+
+                cmd_list.RenderIndexedIndirect(ppll_pipeline_, vb_bindings, ib_binding,
+                    intermediate_cache_.num_visible_gaussians_indirect_args, shader_bindings, {}, nullptr, std::span(&viewport, 1), {});
+            }
+            {
+                constexpr uint32_t BlockDim = 16;
+
+                GpuConstantBufferOfType<RenderBwdCsConstantBuffer> render_bwd_cb(gpu_system_, "render_bwd_cb");
+                render_bwd_cb->viewport = {viewport.left, viewport.top, viewport.width, viewport.height};
+                render_bwd_cb->bg_color = {0, 0, 0};
+                render_bwd_cb->rt_width_height = {width, height};
+                render_bwd_cb.UploadStaging();
+                const GpuConstantBufferView render_bwd_cbv(gpu_system_, render_bwd_cb);
+
+                const GpuShaderResourceView screen_pos_extents_srv(gpu_system_, intermediate_cache_.screen_pos_extents, sizeof(glm::vec4));
+                const GpuShaderResourceView conic_opacity_srv(gpu_system_, intermediate_cache_.conic_opacity, sizeof(glm::vec4));
+                const GpuShaderResourceView color_srv(gpu_system_, intermediate_cache_.color, sizeof(glm::vec3));
+
+                const GpuShaderResourceView grad_image_srv(gpu_system_, grad_image, sizeof(glm::vec3));
                 const GpuShaderResourceView gsplat_image_srv(gpu_system_, intermediate_cache_.gsplat_image);
 
-                GpuUnorderedAccessView grad_color_uav(gpu_system_, intermediate_cache_.grad_color, GpuFormat::R32_Uint);
-                GpuUnorderedAccessView grad_screen_pos_uav(gpu_system_, intermediate_cache_.grad_screen_pos, GpuFormat::R32_Uint);
-                GpuUnorderedAccessView grad_conic_2d_uav(gpu_system_, intermediate_cache_.grad_conic_2d, GpuFormat::R32_Uint);
-                GpuUnorderedAccessView grad_opacities_uav(gpu_system_, grad_opacities, GpuFormat::R32_Uint);
+                const GpuShaderResourceView ppll_head_srv(gpu_system_, intermediate_cache_.ppll_head);
+                const GpuShaderResourceView ppll_srv(gpu_system_, intermediate_cache_.ppll, sizeof(glm::uvec2));
 
-                GpuUnorderedAccessView last_rgba_uav(gpu_system_, intermediate_cache_.last_rgba_tex);
-                GpuUnorderedAccessView accum_color_alpha_uav(gpu_system_, intermediate_cache_.accum_color_alpha_tex);
+                GpuUnorderedAccessView grad_color_uav(gpu_system_, intermediate_cache_.grad_color, sizeof(float));
+                GpuUnorderedAccessView grad_screen_pos_uav(gpu_system_, intermediate_cache_.grad_screen_pos, sizeof(float));
+                GpuUnorderedAccessView grad_conic_2d_uav(gpu_system_, intermediate_cache_.grad_conic_2d, sizeof(float));
+                GpuUnorderedAccessView grad_opacities_uav(gpu_system_, grad_opacities, sizeof(float));
 
                 {
                     const uint32_t init_value[] = {0, 0, 0, 0};
@@ -442,45 +521,30 @@ namespace AIHoloImager
                     cmd_list.Clear(grad_conic_2d_uav, init_value);
                     cmd_list.Clear(grad_opacities_uav, init_value);
                 }
-                {
-                    const float init_value[] = {0, 0, 0, 0};
-                    cmd_list.Clear(last_rgba_uav, init_value);
-                }
 
-                std::tuple<std::string_view, const GpuConstantBufferView*> vs_cbvs[] = {
-                    {"param_cb", &render_vs_cbv},
+                std::tuple<std::string_view, const GpuConstantBufferView*> cbvs[] = {
+                    {"param_cb", &render_bwd_cbv},
                 };
-                std::tuple<std::string_view, const GpuConstantBufferView*> ps_cbvs[] = {
-                    {"param_cb", &render_ps_cbv},
-                };
-                std::tuple<std::string_view, const GpuShaderResourceView*> vs_srvs[] = {
+                std::tuple<std::string_view, const GpuShaderResourceView*> srvs[] = {
                     {"screen_pos_extents_buff", &screen_pos_extents_srv},
-                    {"color_buff", &color_srv},
                     {"conic_opacity_buff", &conic_opacity_srv},
-                    {"index_buff", &index_srv},
-                    {"num_visible_buff", &num_visible_srv},
-                };
-                std::tuple<std::string_view, const GpuShaderResourceView*> ps_srvs[] = {
+                    {"color_buff", &color_srv},
                     {"grad_image_buff", &grad_image_srv},
                     {"gsplat_image", &gsplat_image_srv},
+                    {"ppll_head", &ppll_head_srv},
+                    {"ppll", &ppll_srv},
                 };
-                std::tuple<std::string_view, GpuUnorderedAccessView*> ps_uavs[] = {
+                std::tuple<std::string_view, GpuUnorderedAccessView*> uavs[] = {
                     {"grad_color_buff", &grad_color_uav},
                     {"grad_screen_pos_buff", &grad_screen_pos_uav},
                     {"grad_conic_2d_buff", &grad_conic_2d_uav},
                     {"grad_opacities_buff", &grad_opacities_uav},
-                    {"last_rgba_tex", &last_rgba_uav},
-                    {"accum_color_alpha_tex", &accum_color_alpha_uav},
-                };
-                const GpuCommandList::ShaderBinding shader_bindings[] = {
-                    {vs_cbvs, vs_srvs, {}},
-                    {ps_cbvs, ps_srvs, ps_uavs},
-                    {{}, {}, {}},
                 };
 
-                cmd_list.RenderIndirect(render_bwd_pipeline_, {}, intermediate_cache_.num_visible_gaussians_indirect_args, shader_bindings,
-                    {}, nullptr, std::span(&viewport, 1), {});
+                const GpuCommandList::ShaderBinding shader_binding = {cbvs, srvs, uavs};
+                cmd_list.Compute(render_bwd_cs_pipeline_, {DivUp(width, BlockDim), DivUp(height, BlockDim), 1}, shader_binding);
             }
+
             {
                 constexpr uint32_t BlockDim = 256;
 
@@ -505,25 +569,23 @@ namespace AIHoloImager
                 preprocess_cb.UploadStaging();
                 const GpuConstantBufferView preprocess_cbv(gpu_system_, preprocess_cb);
 
-                const GpuShaderResourceView pos_srv(gpu_system_, gaussians.positions, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView screen_pos_extents_srv(
-                    gpu_system_, intermediate_cache_.screen_pos_extents, GpuFormat::RGBA32_Float);
-                const GpuShaderResourceView cov_3d_srv(gpu_system_, intermediate_cache_.cov_3d, GpuFormat::R32_Float);
-                const GpuShaderResourceView scale_srv(gpu_system_, gaussians.scales, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView rotation_srv(gpu_system_, gaussians.rotations, GpuFormat::RGBA32_Float);
-                const GpuShaderResourceView sh_srv(gpu_system_, gaussians.shs, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView clamped_srv(gpu_system_, intermediate_cache_.clamped, GpuFormat::RGB32_Uint);
-                const GpuShaderResourceView conic_opacity_srv(gpu_system_, intermediate_cache_.conic_opacity, GpuFormat::RGBA32_Float);
-                const GpuShaderResourceView grad_screen_pos_srv(gpu_system_, intermediate_cache_.grad_screen_pos, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView grad_cov_3d_srv(gpu_system_, intermediate_cache_.grad_cov_3d, GpuFormat::R32_Float);
-                const GpuShaderResourceView grad_color_srv(gpu_system_, intermediate_cache_.grad_color, GpuFormat::RGB32_Float);
-                const GpuShaderResourceView grad_conics_srv(gpu_system_, intermediate_cache_.grad_conic_2d, GpuFormat::RGBA32_Float);
+                const GpuShaderResourceView pos_srv(gpu_system_, gaussians.positions, sizeof(glm::vec3));
+                const GpuShaderResourceView screen_pos_extents_srv(gpu_system_, intermediate_cache_.screen_pos_extents, sizeof(glm::vec4));
+                const GpuShaderResourceView cov_3d_srv(gpu_system_, intermediate_cache_.cov_3d, sizeof(float));
+                const GpuShaderResourceView scale_srv(gpu_system_, gaussians.scales, sizeof(glm::vec3));
+                const GpuShaderResourceView rotation_srv(gpu_system_, gaussians.rotations, sizeof(glm::vec4));
+                const GpuShaderResourceView sh_srv(gpu_system_, gaussians.shs, sizeof(glm::vec3));
+                const GpuShaderResourceView clamped_srv(gpu_system_, intermediate_cache_.clamped, sizeof(uint32_t));
+                const GpuShaderResourceView conic_opacity_srv(gpu_system_, intermediate_cache_.conic_opacity, sizeof(glm::vec4));
+                const GpuShaderResourceView grad_screen_pos_srv(gpu_system_, intermediate_cache_.grad_screen_pos, sizeof(glm::vec2));
+                const GpuShaderResourceView grad_color_srv(gpu_system_, intermediate_cache_.grad_color, sizeof(glm::vec3));
+                const GpuShaderResourceView grad_conic_2d_srv(gpu_system_, intermediate_cache_.grad_conic_2d, sizeof(glm::vec3));
 
-                GpuUnorderedAccessView grad_positions_uav(gpu_system_, grad_positions, GpuFormat::R32_Float);
-                GpuUnorderedAccessView grad_scales_uav(gpu_system_, grad_scales, GpuFormat::R32_Float);
-                GpuUnorderedAccessView grad_rotations_uav(gpu_system_, grad_rotations, GpuFormat::RGBA32_Float);
-                GpuUnorderedAccessView grad_shs_uav(gpu_system_, grad_shs, GpuFormat::R32_Float);
-                GpuUnorderedAccessView grad_opacities_uav(gpu_system_, grad_opacities, GpuFormat::R32_Float);
+                GpuUnorderedAccessView grad_positions_uav(gpu_system_, grad_positions, sizeof(glm::vec3));
+                GpuUnorderedAccessView grad_scales_uav(gpu_system_, grad_scales, sizeof(glm::vec3));
+                GpuUnorderedAccessView grad_rotations_uav(gpu_system_, grad_rotations, sizeof(glm::vec4));
+                GpuUnorderedAccessView grad_shs_uav(gpu_system_, grad_shs, sizeof(glm::vec3));
+                GpuUnorderedAccessView grad_opacities_uav(gpu_system_, grad_opacities, sizeof(float));
 
                 std::tuple<std::string_view, const GpuConstantBufferView*> cbvs[] = {
                     {"param_cb", &preprocess_cbv},
@@ -538,9 +600,8 @@ namespace AIHoloImager
                     {"clamped_buff", &clamped_srv},
                     {"conic_opacity_buff", &conic_opacity_srv},
                     {"grad_screen_pos_buff", &grad_screen_pos_srv},
-                    {"grad_cov_3d_buff", &grad_cov_3d_srv},
                     {"grad_color_buff", &grad_color_srv},
-                    {"grad_conics_buff", &grad_conics_srv},
+                    {"grad_conic_2d_buff", &grad_conic_2d_srv},
                 };
                 std::tuple<std::string_view, GpuUnorderedAccessView*> uavs[] = {
                     {"grad_positions_buff", &grad_positions_uav},
@@ -602,20 +663,6 @@ namespace AIHoloImager
         };
         GpuRenderPipeline render_fwd_pipelines_[2];
 
-        struct RenderBwdVsConstantBuffer
-        {
-            glm::vec4 viewport;
-        };
-        struct RenderBwdPsConstantBuffer
-        {
-            glm::vec4 viewport;
-            glm::vec3 bg_color;
-            float padding0;
-            glm::uvec2 rt_width_height;
-            glm::uvec2 padding1;
-        };
-        GpuRenderPipeline render_bwd_pipeline_;
-
         struct BlendConstantBuffer
         {
             glm::uvec2 width_height;
@@ -625,12 +672,29 @@ namespace AIHoloImager
         };
         GpuComputePipeline blend_pipelines_[2];
 
-        struct CopyFinalAlphaConstantBuffer
+        struct CalcPixelConstantBuffer
         {
-            glm::uvec2 width_height;
-            glm::uvec2 padding;
+            glm::vec4 viewport;
+            uint32_t num_gaussians;
+            glm::uvec3 padding;
         };
-        GpuComputePipeline copy_final_alpha_pipeline_;
+        GpuComputePipeline calc_pixels_pipeline_;
+
+        struct RenderBwdCsConstantBuffer
+        {
+            glm::vec4 viewport;
+            glm::vec3 bg_color;
+            float padding0;
+            glm::uvec2 rt_width_height;
+            glm::uvec2 padding1;
+        };
+        GpuComputePipeline render_bwd_cs_pipeline_;
+
+        struct PpllVsConstantBuffer
+        {
+            glm::vec4 viewport;
+        };
+        GpuRenderPipeline ppll_pipeline_;
 
         Sorter sorter_;
 
@@ -657,10 +721,9 @@ namespace AIHoloImager
             GpuBuffer grad_screen_pos;
             GpuBuffer grad_conic_2d;
 
-            GpuBuffer grad_cov_3d;
-
-            GpuTexture2D accum_color_alpha_tex;
-            GpuTexture2D last_rgba_tex;
+            GpuBuffer pixels_counter;
+            GpuTexture2D ppll_head;
+            GpuBuffer ppll;
         };
         IntermediateCache intermediate_cache_;
         static constexpr GpuFormat GSplatFmt = GpuFormat::RGBA8_UNorm;

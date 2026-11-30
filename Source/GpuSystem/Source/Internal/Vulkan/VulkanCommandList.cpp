@@ -351,24 +351,32 @@ namespace AIHoloImager
         uint32_t render_height = 0;
 
         std::vector<VkRenderingAttachmentInfo> color_attachments(rtvs.size());
-        for (size_t i = 0; i < rtvs.size(); ++i)
+        if (rtvs.empty())
         {
-            auto& vulkan_rtv = VulkanImp(*rtvs[i]);
-            vulkan_rtv.Transition(*this);
+            render_width = static_cast<uint32_t>(viewports[0].width);
+            render_height = static_cast<uint32_t>(viewports[0].height);
+        }
+        else
+        {
+            for (size_t i = 0; i < rtvs.size(); ++i)
+            {
+                auto& vulkan_rtv = VulkanImp(*rtvs[i]);
+                vulkan_rtv.Transition(*this);
 
-            color_attachments[i] = VkRenderingAttachmentInfo{
-                .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-                .imageView = vulkan_rtv.ImageView(),
-                .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-            };
+                color_attachments[i] = VkRenderingAttachmentInfo{
+                    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                    .imageView = vulkan_rtv.ImageView(),
+                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                };
 
-            const auto& vulkan_texture = static_cast<VulkanTexture&>(VulkanImp(*vulkan_rtv.Resource()));
-            const uint32_t mip = vulkan_rtv.SubresourceRange().baseMipLevel;
+                const auto& vulkan_texture = static_cast<VulkanTexture&>(VulkanImp(*vulkan_rtv.Resource()));
+                const uint32_t mip = vulkan_rtv.SubresourceRange().baseMipLevel;
 
-            render_width = std::max(render_width, vulkan_texture.Width(mip));
-            render_height = std::max(render_height, vulkan_texture.Height(mip));
+                render_width = std::max(render_width, vulkan_texture.Width(mip));
+                render_height = std::max(render_height, vulkan_texture.Height(mip));
+            }
         }
         VkRenderingAttachmentInfo depth_stencil_attachment;
         bool has_stencil = false;
@@ -1102,8 +1110,6 @@ namespace AIHoloImager
                         break;
 
                     case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-                    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-                    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
                         for (const auto& [binding_name, uav] : shader_binding.uavs)
                         {
                             if (binding_name == name)
@@ -1116,22 +1122,59 @@ namespace AIHoloImager
                                 }
                                 else
                                 {
-                                    switch (type)
-                                    {
-                                    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-                                        write_desc_sets.emplace_back(NullStorageTexelBufferUnorderedAccessViewWriteDescSet());
-                                        break;
-                                    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-                                    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
-                                        write_desc_sets.emplace_back(NullStorageBufferUnorderedAccessViewWriteDescSet());
-                                        break;
-                                    }
+                                    write_desc_sets.emplace_back(NullStorageTexelBufferUnorderedAccessViewWriteDescSet());
                                 }
                                 found = true;
                                 break;
                             }
                         }
                         view_type_name = "UAV";
+                        break;
+
+                    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+                    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+                        // STORAGE_BUFFER could be StructuredBuffer or RWStructuredBuffer
+                        for (const auto& [binding_name, srv] : shader_binding.srvs)
+                        {
+                            if (binding_name == name)
+                            {
+                                if (srv != nullptr)
+                                {
+                                    const auto& vulkan_srv = VulkanImp<VulkanBufferShaderResourceView>(*srv);
+                                    vulkan_srv.Transition(*this);
+                                    write_desc_sets.emplace_back(vulkan_srv.WriteDescSet());
+                                }
+                                else
+                                {
+                                    write_desc_sets.emplace_back(NullStorageBufferViewWriteDescSet());
+                                }
+                                found = true;
+                                view_type_name = "SRV";
+                                break;
+                            }
+                        }
+                        if (!found)
+                        {
+                            for (const auto& [binding_name, uav] : shader_binding.uavs)
+                            {
+                                if (binding_name == name)
+                                {
+                                    if (uav != nullptr)
+                                    {
+                                        auto& vulkan_uav = VulkanImp<VulkanBufferUnorderedAccessView>(*uav);
+                                        vulkan_uav.Transition(*this);
+                                        write_desc_sets.emplace_back(vulkan_uav.WriteDescSet());
+                                    }
+                                    else
+                                    {
+                                        write_desc_sets.emplace_back(NullStorageBufferViewWriteDescSet());
+                                    }
+                                    found = true;
+                                    view_type_name = "UAV";
+                                    break;
+                                }
+                            }
+                        }
                         break;
 
                     case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
