@@ -1197,11 +1197,11 @@ namespace AIHoloImager
         case GpuSystem::CmdQueueType::Render:
         case GpuSystem::CmdQueueType::Compute:
         case GpuSystem::CmdQueueType::Copy:
-            static_cast<ID3D12GraphicsCommandList*>(cmd_list_.Get())->Close();
+            TIFHR(static_cast<ID3D12GraphicsCommandList*>(cmd_list_.Get())->Close());
             break;
 
         case GpuSystem::CmdQueueType::VideoEncode:
-            static_cast<ID3D12VideoEncodeCommandList*>(cmd_list_.Get())->Close();
+            TIFHR(static_cast<ID3D12VideoEncodeCommandList*>(cmd_list_.Get())->Close());
             break;
 
         default:
@@ -1222,11 +1222,11 @@ namespace AIHoloImager
         case GpuSystem::CmdQueueType::Render:
         case GpuSystem::CmdQueueType::Compute:
         case GpuSystem::CmdQueueType::Copy:
-            static_cast<ID3D12GraphicsCommandList*>(cmd_list_.Get())->Reset(d3d12_cmd_alloc, nullptr);
+            TIFHR(static_cast<ID3D12GraphicsCommandList*>(cmd_list_.Get())->Reset(d3d12_cmd_alloc, nullptr));
             break;
 
         case GpuSystem::CmdQueueType::VideoEncode:
-            static_cast<ID3D12VideoEncodeCommandList*>(cmd_list_.Get())->Reset(d3d12_cmd_alloc);
+            TIFHR(static_cast<ID3D12VideoEncodeCommandList*>(cmd_list_.Get())->Reset(d3d12_cmd_alloc));
             break;
 
         default:
