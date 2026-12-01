@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <future>
 #include <iostream>
 #include <map>
@@ -826,6 +827,17 @@ namespace AIHoloImager
                     GpuResourceFlag::ShaderResource | GpuResourceFlag::Structured, "MeshGenerator.gsplat_opacities_buff");
             }
 
+            // Torch's caching allocator reserves device memory in bulk and keeps it after the tensors have been copied
+            // into D3D12 resources. Explicitly release it here to avoid the following volume/mesh allocations OOM on
+            // cards whose VRAM is already mostly reserved by torch.
+            {
+                PythonSystem::ThreadStateGuard guard;
+                auto& python_system = aihi_.PythonSystemInstance();
+                auto py_sys = python_system.Import("PythonSystem");
+                auto purge_cache_method = python_system.GetAttr(*py_sys, "PurgeTorchCache");
+                python_system.CallObject(*purge_cache_method);
+            }
+
             const GpuShaderResourceView density_features_srv(gpu_system, density_features_buff, GpuFormat::R16_Float);
             const GpuShaderResourceView deformation_features_srv(gpu_system, deformation_features_buff, GpuFormat::R16_Float);
 
@@ -881,6 +893,11 @@ namespace AIHoloImager
             for (uint32_t i = 0; i < input_mesh.NumVertices(); ++i)
             {
                 const glm::vec3& pos = input_mesh.VertexData<glm::vec3>(i, pos_attrib_index);
+                if (!(std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z)))
+                {
+                    // A degenerate reconstruction can leave non-finite vertices, which have no stable integer key.
+                    continue;
+                }
                 std::array<int32_t, 3> int_pos = {static_cast<int32_t>(pos.x * Scale + 0.5f), static_cast<int32_t>(pos.y * Scale + 0.5f),
                     static_cast<int32_t>(pos.z * Scale + 0.5f)};
                 unique_int_pos.emplace(std::move(int_pos));
@@ -902,6 +919,10 @@ namespace AIHoloImager
                     static_cast<int32_t>(pos.y * Scale + 0.5f), static_cast<int32_t>(pos.z * Scale + 0.5f)};
 
                 const auto iter = std::lower_bound(unique_int_pos_vec.begin(), unique_int_pos_vec.end(), int_pos);
+                if (iter == unique_int_pos_vec.end())
+                {
+                    continue;
+                }
                 assert(*iter == int_pos);
 
                 if (vertex_mapping[i] == ~0U)
